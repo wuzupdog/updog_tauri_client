@@ -1,0 +1,15 @@
+[package]
+name = "updog_tauri_client"
+version = "0.1.0"
+edition = "2021"
+description = "Rust/Tauri client for Updog error and deployment reporting"
+license = "MIT"
+repository = "https://github.com/wuzupdog/updog_tauri_client"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
+chrono = { version = "0.4", default-features = true }
+
+[dev-dependencies]
