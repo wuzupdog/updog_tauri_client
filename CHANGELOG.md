@@ -1,0 +1,7 @@
+# Changelog
+
+## 0.2.0
+
+- Make error and deployment capture non-blocking through a bounded in-memory worker queue.
+- Bulk error notices and add stable event/request IDs, occurrence timestamps, and shared resource metadata.
+- Add classified retries, `Retry-After`, full-jitter backoff, 413 splitting, delivery counters, and bounded flush/shutdown APIs.
