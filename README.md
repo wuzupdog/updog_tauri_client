@@ -1,6 +1,6 @@
 # updog_tauri_client
 
-Rust/Tauri client for [Updog](https://wuzupdog.com) error and deployment reporting.
+Rust/Tauri client for [Updog](https://wuzupdog.com) error, metric, and deployment reporting.
 
 ## Install
 
@@ -15,7 +15,7 @@ updog_tauri_client = { git = "https://github.com/wuzupdog/updog_tauri_client" }
 
 ```rust
 use std::time::Duration;
-use updog_tauri_client::{Deployment, ErrorNotice, UpdogClient};
+use updog_tauri_client::{Deployment, ErrorNotice, Metric, UpdogClient};
 
 let client = UpdogClient::new(std::env::var("UPDOG_API_KEY")?)
     .with_endpoint("https://wuzupdog.com")
@@ -23,6 +23,7 @@ let client = UpdogClient::new(std::env::var("UPDOG_API_KEY")?)
     .with_service("launcher");
 
 client.notify(ErrorNotice::new("LaunchError", "game binary missing"))?;
+client.report_metric(Metric::gauge("launcher.queue_depth", 12.0))?;
 
 client.notify_deployment(Deployment {
     environment: Some("production".into()),
@@ -37,11 +38,12 @@ client.flush(Duration::from_secs(5))?;
 
 ## Notes
 
-- `notify` and `notify_deployment` only enqueue, so application threads never wait for HTTP
+- `notify`, `report_metric`, and `notify_deployment` only enqueue, so application threads never wait for HTTP
 - A single worker bulk-sends errors to `/api/v1/notices/bulk`; deployments use `/api/v1/deployments`
+- Metrics are bulk-sent to `/api/v1/metrics` and are lower priority than errors or deployments when the bounded queue is full
 - For deployments, if `version` is omitted and `sha` is set, `version` falls back to `sha`.
 
-The default in-memory queue is bounded to 2,048 records, 8 MiB total, and 64 KiB per record. It flushes every five seconds in batches of up to 512 records or 512 KiB. Errors can evict lower-priority deployment markers; otherwise full queues drop new telemetry instead of blocking or growing without limit. No disk spool is enabled by default.
+The default in-memory queue is bounded to 2,048 records, 8 MiB total, and 64 KiB per record. It flushes every five seconds in batches of up to 512 records or 512 KiB. Errors and deployments can evict lower-priority metrics; errors can also evict deployment markers. Otherwise, full queues drop new telemetry instead of blocking or growing without limit. No disk spool is enabled by default.
 
 The built-in transport retries network failures, `408`, `429`, and `5xx` three times with full-jitter exponential backoff. It honors `Retry-After`, preserves a stable request ID across retries, splits a batch after `413`, and does not retry permanent client errors.
 

@@ -1,8 +1,8 @@
 [package]
 name = "updog_tauri_client"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "Rust/Tauri client for Updog error and deployment reporting"
+description = "Rust/Tauri client for Updog error, metric, and deployment reporting"
 license = "MIT"
 repository = "https://github.com/wuzupdog/updog_tauri_client"
 

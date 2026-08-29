@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- Add bounded custom metric delivery to `/api/v1/metrics`.
+
 ## 0.2.0
 
 - Make error and deployment capture non-blocking through a bounded in-memory worker queue.

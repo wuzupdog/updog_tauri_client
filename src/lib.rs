@@ -186,6 +186,7 @@ pub struct DeliveryStats {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Signal {
     Notices,
+    Metrics,
     Deployments,
 }
 
@@ -321,6 +322,13 @@ impl UpdogClient {
         .map_err(|error| UpdogError(error.to_string()))?;
         drop(config);
         self.enqueue(Signal::Deployments, payload, 90)
+    }
+
+    pub fn report_metric(&self, metric: Metric) -> Result<(), UpdogError> {
+        let config = self.inner.config.lock().unwrap();
+        let payload = metric.with_defaults(&config).into_value()?;
+        drop(config);
+        self.enqueue(Signal::Metrics, payload, 10)
     }
 
     pub fn flush(&self, timeout: Duration) -> Result<(), UpdogError> {
@@ -553,6 +561,102 @@ impl Default for Deployment {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct Metric {
+    pub name: String,
+    pub value: f64,
+    #[serde(rename = "type")]
+    pub metric_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub tags: HashMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sdk_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sdk_version: Option<String>,
+}
+
+impl Metric {
+    pub fn gauge(name: impl Into<String>, value: f64) -> Self {
+        Self::new(name, value, "gauge")
+    }
+
+    pub fn counter(name: impl Into<String>, value: f64) -> Self {
+        Self::new(name, value, "counter")
+    }
+
+    pub fn timing(name: impl Into<String>, value_ms: f64) -> Self {
+        let mut metric = Self::new(name, value_ms, "timer");
+        metric.unit = Some("ms".to_string());
+        metric
+    }
+
+    pub fn new(name: impl Into<String>, value: f64, metric_type: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            value,
+            metric_type: metric_type.into(),
+            unit: None,
+            tags: HashMap::new(),
+            event_id: None,
+            recorded_at: None,
+            service: None,
+            environment: None,
+            release: None,
+            hostname: None,
+            sdk_name: None,
+            sdk_version: None,
+        }
+    }
+
+    pub fn with_unit(mut self, unit: impl Into<String>) -> Self {
+        self.unit = Some(unit.into());
+        self
+    }
+
+    pub fn with_tag(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.tags.insert(key.into(), value.into());
+        self
+    }
+
+    pub fn with_tags(mut self, tags: HashMap<String, String>) -> Self {
+        self.tags.extend(tags);
+        self
+    }
+
+    fn with_defaults(mut self, config: &ClientConfig) -> Self {
+        self.event_id.get_or_insert_with(|| generate_id("met"));
+        self.recorded_at.get_or_insert_with(now_iso8601);
+        self.environment
+            .get_or_insert_with(|| config.environment.clone());
+        self.service = self.service.or_else(|| config.service.clone());
+        self.release = self.release.or_else(|| config.release.clone());
+        self.hostname.get_or_insert_with(hostname);
+        self.sdk_name
+            .get_or_insert_with(|| "updog_tauri_client".to_string());
+        self.sdk_version
+            .get_or_insert_with(|| SDK_VERSION.to_string());
+        self
+    }
+
+    fn into_value(self) -> Result<Value, UpdogError> {
+        serde_json::to_value(self).map_err(|error| UpdogError(error.to_string()))
+    }
+}
+
 fn worker_loop(inner: Arc<Inner>) {
     loop {
         let batch = {
@@ -611,7 +715,11 @@ fn take_batch(state: &mut QueueState, options: &DeliveryOptions) -> Vec<QueuedRe
         options.max_batch_records
     };
     let mut batch = Vec::new();
-    let mut bytes = if signal == Signal::Notices { 14 } else { 0 };
+    let mut bytes = if matches!(signal, Signal::Notices | Signal::Metrics) {
+        14
+    } else {
+        0
+    };
 
     while let Some(record) = state.records.front() {
         if record.signal != signal || batch.len() >= limit {
@@ -635,27 +743,34 @@ fn deliver_batch(
     inner: &Inner,
     batch: &[QueuedRecord],
 ) -> (usize, u32, Vec<(&'static str, usize)>) {
-    let config = inner.config.lock().unwrap();
+    let (endpoint, api_key, transport) = {
+        let config = inner.config.lock().unwrap();
+        (
+            config.endpoint.clone(),
+            config.api_key.clone(),
+            Arc::clone(&config.transport),
+        )
+    };
     let signal = batch[0].signal;
-    let payload = if signal == Signal::Notices {
-        json!({"notices": batch.iter().map(|record| record.payload.clone()).collect::<Vec<_>>()})
-    } else {
-        batch[0].payload.clone()
+    let payload = match signal {
+        Signal::Notices => {
+            json!({"notices": batch.iter().map(|record| record.payload.clone()).collect::<Vec<_>>()})
+        }
+        Signal::Metrics => {
+            json!({"metrics": batch.iter().map(|record| record.payload.clone()).collect::<Vec<_>>()})
+        }
+        Signal::Deployments => batch[0].payload.clone(),
     };
     let url = format!(
         "{}{}",
-        config.endpoint.trim_end_matches('/'),
-        if signal == Signal::Notices {
-            "/api/v1/notices/bulk"
-        } else {
-            "/api/v1/deployments"
+        endpoint.trim_end_matches('/'),
+        match signal {
+            Signal::Notices => "/api/v1/notices/bulk",
+            Signal::Metrics => "/api/v1/metrics",
+            Signal::Deployments => "/api/v1/deployments",
         }
     );
-    let outcome =
-        config
-            .transport
-            .post_json_report(&url, &config.api_key, &generate_id("req"), payload);
-    drop(config);
+    let outcome = transport.post_json_report(&url, &api_key, &generate_id("req"), payload);
 
     match outcome {
         DeliveryOutcome::Delivered { retries } => (batch.len(), retries, Vec::new()),
@@ -781,7 +896,7 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "https://example.test/api/v1/notices/bulk");
         assert_eq!(calls[0].2["notices"][0]["service"], "launcher");
-        assert_eq!(calls[0].2["notices"][0]["sdk_version"], "0.2.0");
+        assert_eq!(calls[0].2["notices"][0]["sdk_version"], "0.3.0");
     }
 
     #[test]
@@ -811,5 +926,30 @@ mod tests {
         .with_defaults("production", None);
 
         assert_eq!(deployment.version.as_deref(), Some("abc123"));
+    }
+
+    #[test]
+    fn queues_and_bulk_sends_metric_payload() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let transport = FakeTransport {
+            calls: Arc::clone(&calls),
+        };
+        let client = UpdogClient::new("test-key")
+            .with_endpoint("https://example.test")
+            .with_service("zone-server")
+            .with_transport(transport);
+
+        client
+            .report_metric(Metric::gauge("zone.players", 350.0).with_tag("zone", "night-harbor"))
+            .unwrap();
+        client.flush(Duration::from_secs(1)).unwrap();
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "https://example.test/api/v1/metrics");
+        assert_eq!(calls[0].2["metrics"][0]["name"], "zone.players");
+        assert_eq!(calls[0].2["metrics"][0]["value"], 350.0);
+        assert_eq!(calls[0].2["metrics"][0]["tags"]["zone"], "night-harbor");
+        assert_eq!(calls[0].2["metrics"][0]["service"], "zone-server");
     }
 }
