@@ -212,6 +212,7 @@ struct ClientConfig {
     environment: String,
     service: Option<String>,
     release: Option<String>,
+    hostname: Option<String>,
     delivery: DeliveryOptions,
     transport: Arc<dyn Transport>,
 }
@@ -252,6 +253,7 @@ impl UpdogClient {
                 environment: "production".to_string(),
                 service: None,
                 release: None,
+                hostname: None,
                 delivery: DeliveryOptions::default(),
                 transport: Arc::new(HttpTransport::default()),
             }),
@@ -294,6 +296,11 @@ impl UpdogClient {
 
     pub fn with_release(self, release: impl Into<String>) -> Self {
         self.inner.config.lock().unwrap().release = Some(release.into());
+        self
+    }
+
+    pub fn with_hostname(self, hostname: impl Into<String>) -> Self {
+        self.inner.config.lock().unwrap().hostname = Some(hostname.into());
         self
     }
 
@@ -497,7 +504,8 @@ impl ErrorNotice {
             .get_or_insert_with(|| config.environment.clone());
         self.service = self.service.or_else(|| config.service.clone());
         self.release = self.release.or_else(|| config.release.clone());
-        self.hostname.get_or_insert_with(hostname);
+        self.hostname
+            .get_or_insert_with(|| configured_hostname(config));
         self
     }
 
@@ -644,7 +652,8 @@ impl Metric {
             .get_or_insert_with(|| config.environment.clone());
         self.service = self.service.or_else(|| config.service.clone());
         self.release = self.release.or_else(|| config.release.clone());
-        self.hostname.get_or_insert_with(hostname);
+        self.hostname
+            .get_or_insert_with(|| configured_hostname(config));
         self.sdk_name
             .get_or_insert_with(|| "updog_tauri_client".to_string());
         self.sdk_version
@@ -852,6 +861,13 @@ fn hostname() -> String {
         .unwrap_or_default()
 }
 
+fn configured_hostname(config: &ClientConfig) -> String {
+    match config.hostname.as_deref().map(str::trim) {
+        Some(value) if !value.is_empty() => value.to_string(),
+        _ => hostname(),
+    }
+}
+
 fn now_iso8601() -> String {
     chrono::Utc::now().to_rfc3339()
 }
@@ -884,6 +900,7 @@ mod tests {
         let client = UpdogClient::new("test-key")
             .with_endpoint("https://example.test")
             .with_service("launcher")
+            .with_hostname("launcher-01")
             .with_transport(transport);
 
         client
@@ -896,7 +913,8 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "https://example.test/api/v1/notices/bulk");
         assert_eq!(calls[0].2["notices"][0]["service"], "launcher");
-        assert_eq!(calls[0].2["notices"][0]["sdk_version"], "0.3.0");
+        assert_eq!(calls[0].2["notices"][0]["hostname"], "launcher-01");
+        assert_eq!(calls[0].2["notices"][0]["sdk_version"], "0.3.1");
     }
 
     #[test]
@@ -937,6 +955,7 @@ mod tests {
         let client = UpdogClient::new("test-key")
             .with_endpoint("https://example.test")
             .with_service("zone-server")
+            .with_hostname("zone-01")
             .with_transport(transport);
 
         client
@@ -951,5 +970,6 @@ mod tests {
         assert_eq!(calls[0].2["metrics"][0]["value"], 350.0);
         assert_eq!(calls[0].2["metrics"][0]["tags"]["zone"], "night-harbor");
         assert_eq!(calls[0].2["metrics"][0]["service"], "zone-server");
+        assert_eq!(calls[0].2["metrics"][0]["hostname"], "zone-01");
     }
 }

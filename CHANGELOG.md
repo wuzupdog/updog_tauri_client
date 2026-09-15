@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Add a global `with_hostname(...)` override for error and metric resource metadata.
+
 ## 0.3.0
 
 - Add bounded custom metric delivery to `/api/v1/metrics`.
